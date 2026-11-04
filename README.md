@@ -4,9 +4,9 @@
 
 Qwen3-TTS + MLX，面向 Apple Silicon Mac。支持预设音色、参考录音克隆、可选降噪、自定义开场称呼。首次下载模型后，语音合成完全离线，无需语音 API Key。
 
-> 项目名称来自作者的私人“银月”音色。**公开仓库不含银月或 ZC 的录音、音色权重、私人逐字稿，也不包含模型文件。** 开箱使用的是 Qwen 的 Serena 预设音色；导入你自己或获得授权的录音，可复现同样的部署流程。
+> **0.2 起内置银月降噪参考音频和准确逐字稿**，全新安装默认使用银月，以“主人，”开场。无需自行录音或重新降噪。ZC 本人音色、原始 M4A 和其他私人录音不发布；3.1GB Base 模型由安装命令单独下载。
 
-## 快速开始：预设声音
+## 快速开始：直接使用银月
 
 要求：Apple M 系列芯片、macOS、Python 3.12/3.13、[uv](https://docs.astral.sh/uv/)。建议 16GB 以上统一内存，至少预留 6GB 空间；这是部署建议，不是模型官方最低配置。
 
@@ -19,7 +19,7 @@ printf '主要工作已经完成，详细结果请查看聊天。' > /tmp/yinyue
 uv run yinyue speak --file /tmp/yinyue-demo.txt
 ```
 
-`setup` 使用代码中固定的模型版本，下载约 3.1GB 的 CustomVoice 1.7B 8bit 模型。仅下载模型时联网；不会上传待播报文字。需要移到无网机器时，应先在目标兼容环境完成依赖、模型下载和一次试听。
+`setup` 使用代码中固定的模型版本，下载约 3.1GB 的 Base 1.7B 8bit 模型，并配置安装包自带的银月音色。参考 WAV 约 0.82MB，不需要额外安装 FFmpeg。仅下载模型时联网；不会上传待播报文字。需要移到无网机器时，应先在目标兼容环境完成依赖、模型下载和一次试听。
 
 ## 接入 Codex 或 Claude Code
 
@@ -61,7 +61,7 @@ uv run yinyue integrate claude --remove
 
 ## 导入参考录音并降噪
 
-安装 [FFmpeg](https://ffmpeg.org/)（例如 `brew install ffmpeg`），准备清晰的 10–20 秒单人人声及**准确逐字稿**，无需训练。声音克隆需要额外约 3.1GB 的 Base 8bit 模型。
+安装 [FFmpeg](https://ffmpeg.org/)（例如 `brew install ffmpeg`），准备清晰的 10–20 秒单人人声及**准确逐字稿**，无需训练。新安装默认已下载 Base 8bit 模型，导入其他音色不需要再下载另一份 Base 模型。
 
 ```bash
 uv run yinyue setup --clone
@@ -71,20 +71,35 @@ uv run yinyue speak --file /tmp/yinyue-demo.txt
 
 导入后自动设为默认音色；同名档案不覆盖。`--denoise` 使用保守的 FFmpeg FFT 降噪，不会上传录音；伴奏、混响未必能去净，过度处理也可能改变音色。程序保留原文件所在位置，将转换后的 24kHz 单声道人声与逐字稿存入自己的数据目录。只导入你自己或获得授权的录音。
 
-导入私人银月音色同样使用以上命令：名称用 `银月`，录音和逐字稿由使用者自行提供。项目不提供取得他人音色的下载链接。
+内置银月素材位于 `yinyue_assets/`，与源码、wheel 和 sdist 一起分发。导入其他录音请使用不同名字。
+
+### 旧版本升级与可选预设
+
+```bash
+git pull
+uv sync --locked
+uv run yinyue setup --yinyue
+```
+
+`--yinyue` 明确选择内置银月，适用于之前默认 Serena 或自定义音色的安装。普通 `setup` 会保留旧配置的默认音色，防止升级时意外覆盖个人选择。原有 hook 路径不变时无需重装。
+
+想另外试用 Serena：`uv run yinyue setup --preset`，再运行 `uv run yinyue speak --file /tmp/yinyue-demo.txt --voice Serena`。这会额外下载约 3.1GB CustomVoice 模型。`setup --clone` 保留为 Base 下载的兼容别名。
 
 ## 配置与命令
 
-默认数据在 `~/.local/share/yinyue-voice/`；可通过 `YINYUE_HOME` 改路径。安装 hook 时会保存当前数据路径。**这些内容不应提交到 Git。**
+默认数据在 `~/.local/share/yinyue-voice/`；可通过 `YINYUE_HOME` 改路径。安装 hook 时会保存当前数据路径。**你自行导入的录音和配置不应提交到 Git；本仓库只明确发布内置银月素材。**
 
 下载一次模型后生成的 `config.json` 示例：
 
 ```json
 {
-  "default": "Serena",
+  "default": "银月",
   "prefix": "主人，",
   "max_chars": 140,
-  "voices": {"Serena": {"mode": "preset", "speaker": "serena"}}
+  "voices": {
+    "银月": {"mode": "clone", "audio": "/数据目录/bundled/yinyue/reference.wav", "transcript": "/数据目录/bundled/yinyue/transcript.txt"},
+    "Serena": {"mode": "preset", "speaker": "serena"}
+  }
 }
 ```
 
@@ -108,7 +123,7 @@ uv run python -m unittest discover -s tests -v
 - **没有声音：** 先直接运行 `speak`，再检查系统音量、客户端 `/hooks` 信任状态、hook stderr、安装记录的路径及数据目录。
 - **重复播报：** 检查是否同时存在手动规则和 Stop hook，或多个安装位置；从对应旧安装目录运行 `integrate ... --remove`。
 - **模型下载停滞：** 可运行 `HF_HUB_DISABLE_XET=1 uv run yinyue setup`（克隆版再加 `--clone`）。不需要把 Hugging Face Token 写进脚本。
-- **缺模型：** 预设音色运行 `setup`，导入音色运行 `setup --clone`。推理强制离线，不会偷偷补下载。
+- **缺模型：** 银月及其他导入音色运行 `setup`，Serena 运行 `setup --preset`。推理强制离线，不会偷偷补下载。
 - **合成慢/内存紧张：** 缩短 `max_chars`、关闭其他大型模型。安装器的 hook 超时为 300 秒，队列过长可能被客户端终止。
 - **旧客户端没有 `last_assistant_message`：** hook 会静默跳过，升级客户端或使用规则模式；不回退读取其他聊天记录。
 
@@ -116,7 +131,7 @@ uv run python -m unittest discover -s tests -v
 
 ## 上游与许可
 
-代码采用 [MIT](LICENSE)。模型与依赖保留各自许可，项目不重新授权它们：
+代码采用 [MIT](LICENSE)。银月参考音频和逐字稿现已随仓库公开；不包含 ZC 录音。模型与依赖保留各自许可，项目不重新授权它们：
 
 - [Qwen3-TTS 官方](https://github.com/QwenLM/Qwen3-TTS) · [MLX-Audio](https://github.com/Blaizzy/mlx-audio)
 - [CustomVoice 8bit 模型](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit) · [Base 8bit 模型](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit)

@@ -58,3 +58,35 @@ class VoiceTests(unittest.TestCase):
 
 
 if __name__ == '__main__': unittest.main()
+
+
+class BundledVoiceTests(unittest.TestCase):
+    def test_new_install_uses_bundled_yinyue(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {'YINYUE_HOME': d}):
+            y.configure()
+            config=y.read_config()
+            self.assertEqual(config['default'], '银月')
+            profile=config['voices']['银月']
+            import wave
+            with wave.open(profile['audio']) as audio:
+                self.assertEqual(audio.getframerate(), 24000)
+                self.assertEqual(audio.getnchannels(), 1)
+                self.assertGreater(audio.getnframes(), 24000)
+            self.assertTrue(Path(profile['transcript']).read_text().strip())
+            self.assertEqual(config['prefix'], '主人，')
+
+    def test_upgrade_preserves_choice_unless_explicit(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {'YINYUE_HOME': d}):
+            y.configure(preset=True)
+            config=y.read_config()
+            config['prefix']='你好，'
+            config['voices']['custom']={'mode':'clone','audio':'private.wav','transcript':'private.txt'}
+            config['default']='custom'
+            y.write_json(y.home()/'config.json',config)
+            y.configure()
+            self.assertEqual(y.read_config()['default'],'custom')
+            y.configure(select_yinyue=True)
+            config=y.read_config()
+            self.assertEqual(config['default'],'银月')
+            self.assertIn('custom',config['voices'])
+            self.assertEqual(config['prefix'],'你好，')

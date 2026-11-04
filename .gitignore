@@ -15,3 +15,6 @@ models/
 voices/
 config.json
 *.log
+
+# Intentionally published, approved denoised Yinyue reference only.
+!yinyue_assets/reference.wav

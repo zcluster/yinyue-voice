@@ -44,16 +44,34 @@ def check_machine():
         raise RuntimeError('Audio synthesis currently requires an Apple Silicon Mac.')
 
 
-def setup(clone=False):
+def configure(preset=False, select_yinyue=False):
+    config_path = home() / 'config.json'
+    config = read_config() if config_path.exists() else {
+        'default': 'Serena' if preset else '银月', 'prefix': '主人，', 'max_chars': 140, 'voices': {}}
+    assets = Path(__file__).resolve().with_name('yinyue_assets')
+    target = home() / 'bundled' / 'yinyue'
+    target.mkdir(parents=True, exist_ok=True)
+    for filename in ('reference.wav', 'transcript.txt'):
+        shutil.copy2(assets / filename, target / filename)
+    voices = config['voices']
+    voices.setdefault('Serena', {'mode': 'preset', 'speaker': 'serena'})
+    profile = {'mode': 'clone', 'audio': str(target / 'reference.wav'),
+               'transcript': str(target / 'transcript.txt')}
+    if select_yinyue:
+        voices['银月'] = profile
+        config['default'] = '银月'
+    else:
+        voices.setdefault('银月', profile)
+    write_json(config_path, config)
+
+
+def setup(preset=False, select_yinyue=False):
     check_machine()
     from huggingface_hub import snapshot_download
-    target = home() / ('model-base' if clone else 'model-preset')
-    snapshot_download(BASE if clone else PRESET, revision=BASE_REV if clone else PRESET_REV, local_dir=target)
-    config_path = home() / 'config.json'
-    if not config_path.exists():
-        write_json(config_path, {'default': 'Serena', 'prefix': '主人，', 'max_chars': 140,
-                                 'voices': {'Serena': {'mode': 'preset', 'speaker': 'serena'}}})
-    print(f'Model ready: {target}')
+    target = home() / ('model-preset' if preset else 'model-base')
+    snapshot_download(PRESET if preset else BASE, revision=PRESET_REV if preset else BASE_REV, local_dir=target)
+    configure(preset, select_yinyue)
+    print(f'Model ready: {target}; selected voice: {read_config()["default"]}')
 
 
 def add_voice(name, audio, transcript, denoise):
@@ -114,7 +132,7 @@ def speak(text, voice=None, output=None):
     profile = config['voices'][voice or config['default']]
     model_path = home() / ('model-base' if profile['mode'] == 'clone' else 'model-preset')
     if not (model_path / 'config.json').is_file():
-        raise RuntimeError('Download the selected model first: yinyue setup' + (' --clone' if profile['mode'] == 'clone' else ''))
+        raise RuntimeError('Download the selected model first: yinyue setup' + ('' if profile['mode'] == 'clone' else ' --preset'))
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
     import numpy as np
@@ -188,7 +206,11 @@ def integrate(agent, remove=False):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='cmd', required=True)
-    s = sub.add_parser('setup'); s.add_argument('--clone', action='store_true')
+    s = sub.add_parser('setup')
+    modes = s.add_mutually_exclusive_group()
+    modes.add_argument('--clone', action='store_true', help='Legacy alias for default Base download')
+    modes.add_argument('--preset', action='store_true', help='Download optional Serena preset model')
+    modes.add_argument('--yinyue', action='store_true', help='Select bundled Yinyue, including existing installations')
     v = sub.add_parser('voice'); v.add_argument('name'); v.add_argument('--audio', required=True, type=Path)
     v.add_argument('--transcript', required=True, type=Path); v.add_argument('--denoise', action='store_true')
     s = sub.add_parser('speak'); s.add_argument('--file', required=True, type=Path)
@@ -199,7 +221,7 @@ def main():
     if args.cmd == 'hook':
         run_hook(); return
     try:
-        if args.cmd == 'setup': setup(args.clone)
+        if args.cmd == 'setup': setup(args.preset, args.yinyue)
         elif args.cmd == 'voice': add_voice(args.name, args.audio, args.transcript, args.denoise)
         elif args.cmd == 'speak': speak(args.file.read_text(encoding='utf-8'), args.voice, args.output)
         elif args.cmd == 'integrate': integrate(args.agent, args.remove)
