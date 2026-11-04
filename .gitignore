@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+.env*
+.DS_Store
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.safetensors
+*.bin
+models/
+voices/
+config.json
+*.log

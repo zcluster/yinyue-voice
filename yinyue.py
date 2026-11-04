@@ -1,0 +1,211 @@
+"""Yinyue: local, on-demand voice announcements. No network during synthesis."""
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+PRESET = 'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit'
+BASE = 'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit'
+PRESET_REV = '41d3337e8b7f2843a75841595fc14e4b9a7a4b96'
+BASE_REV = 'e7dd0585652209fa0d7783659aad4e8a324de11c'
+
+
+def home():
+    return Path(os.environ.get('YINYUE_HOME', '~/.local/share/yinyue-voice')).expanduser().resolve()
+
+
+def read_config():
+    return json.loads((home() / 'config.json').read_text(encoding='utf-8'))
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as f:
+        json.dump(value, f, ensure_ascii=False, indent=2)
+        temp = Path(f.name)
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def check_machine():
+    if sys.platform != 'darwin' or platform.machine() != 'arm64':
+        raise RuntimeError('Audio synthesis currently requires an Apple Silicon Mac.')
+
+
+def setup(clone=False):
+    check_machine()
+    from huggingface_hub import snapshot_download
+    target = home() / ('model-base' if clone else 'model-preset')
+    snapshot_download(BASE if clone else PRESET, revision=BASE_REV if clone else PRESET_REV, local_dir=target)
+    config_path = home() / 'config.json'
+    if not config_path.exists():
+        write_json(config_path, {'default': 'Serena', 'prefix': '主人，', 'max_chars': 140,
+                                 'voices': {'Serena': {'mode': 'preset', 'speaker': 'serena'}}})
+    print(f'Model ready: {target}')
+
+
+def add_voice(name, audio, transcript, denoise):
+    if not re.fullmatch(r'[\w-]{1,40}', name):
+        raise ValueError('Voice name: 1–40 letters, digits, Chinese characters, underscores or hyphens.')
+    config = read_config()
+    if name in config['voices']:
+        raise ValueError('Voice already exists; choose a new name.')
+    text = transcript.read_text(encoding='utf-8').strip()
+    if not text or not audio.is_file():
+        raise ValueError('A recording and its nonempty, accurate transcript are required.')
+    if not shutil.which('ffmpeg'):
+        raise RuntimeError('Install ffmpeg first: brew install ffmpeg')
+    directory = home() / 'voices' / name
+    directory.mkdir(parents=True, exist_ok=False)
+    try:
+        cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-n', '-i', str(audio), '-ar', '24000', '-ac', '1']
+        if denoise:
+            cmd += ['-af', 'afftdn=nr=15:nf=-30:tn=1']
+        subprocess.run(cmd + [str(directory / 'reference.wav')], check=True, timeout=120)
+        (directory / 'transcript.txt').write_text(text, encoding='utf-8')
+        config['voices'][name] = {'mode': 'clone', 'audio': str(directory / 'reference.wav'),
+                                  'transcript': str(directory / 'transcript.txt')}
+        config['default'] = name
+        write_json(home() / 'config.json', config)
+    except Exception:
+        shutil.rmtree(directory)
+        raise
+    print(f'Voice saved and selected: {name}. Clone mode needs: yinyue setup --clone')
+
+
+def speech_text(text, prefix='', limit=140):
+    if not isinstance(text, str):
+        raise ValueError('Speech text must be a string.')
+    text = re.sub(r'```.*?```', '', text, flags=re.S)
+    text = re.sub(r'`[^`]*`', '', text)
+    text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
+    text = re.sub(r'https?://\S+', '', text)
+    text = re.sub(r'(?:[A-Za-z0-9_.-]+/)+[\w./-]+', '', text)
+    text = re.sub(r'^\s*(?:#{1,6}\s+|[>*|]\s*|[-+]\s+|\d+[.)]\s+)', '', text, flags=re.M)
+    text = re.sub(r'[*_~|]', '', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    if not text:
+        return ''
+    if prefix and not text.startswith(prefix.rstrip('，,。:： ')):
+        text = prefix + text
+    if len(text) > limit:
+        text = text[:limit].rstrip('，,：:；; ') + '。'
+    return text
+
+
+def speak(text, voice=None, output=None):
+    check_machine()
+    config = read_config()
+    text = speech_text(text, config.get('prefix', ''), int(config.get('max_chars', 140)))
+    if not text:
+        return
+    profile = config['voices'][voice or config['default']]
+    model_path = home() / ('model-base' if profile['mode'] == 'clone' else 'model-preset')
+    if not (model_path / 'config.json').is_file():
+        raise RuntimeError('Download the selected model first: yinyue setup' + (' --clone' if profile['mode'] == 'clone' else ''))
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    os.environ['TRANSFORMERS_OFFLINE'] = '1'
+    import numpy as np
+    from scipy.io import wavfile
+    from mlx_audio.tts.utils import load_model
+    home().mkdir(parents=True, exist_ok=True)
+    with (home() / 'speech.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        model = load_model(str(model_path))
+        kwargs = {'text': text, 'lang_code': 'chinese', 'max_tokens': 1600}
+        if profile['mode'] == 'clone':
+            kwargs.update(ref_audio=profile['audio'], ref_text=Path(profile['transcript']).read_text(encoding='utf-8'))
+        else:
+            kwargs.update(voice=profile['speaker'])
+        chunks = [np.asarray(r.audio) for r in model.generate(**kwargs)]
+        audio = np.concatenate(chunks)
+        if not np.isfinite(audio).all() or np.max(np.abs(audio)) < .001:
+            raise RuntimeError('No valid speech generated.')
+        if output:
+            with Path(output).open('xb') as f:
+                wavfile.write(f, model.sample_rate, audio.astype(np.float32))
+        else:
+            with tempfile.TemporaryDirectory(prefix='yinyue-') as directory:
+                path = Path(directory) / 'speech.wav'
+                wavfile.write(path, model.sample_rate, audio.astype(np.float32))
+                subprocess.run(['/usr/bin/afplay', str(path)], check=True, timeout=180)
+
+
+def hook_message(event):
+    if event.get('hook_event_name') != 'Stop' or event.get('stop_hook_active'):
+        return ''
+    if event.get('background_tasks') or event.get('session_crons'):
+        return ''
+    return speech_text(event.get('last_assistant_message') or '')
+
+
+def run_hook():
+    # Hooks are advisory: never block or continue the agent on audio failure.
+    try:
+        event = json.loads(sys.stdin.read(1048576))
+        text = hook_message(event)
+        if text:
+            with contextlib.redirect_stdout(sys.stderr):
+                speak(text)
+    except Exception as exc:
+        print(f'yinyue: {exc}', file=sys.stderr)
+    print('{}')
+
+
+def integrate(agent, remove=False):
+    root = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) if agent == 'codex' else Path.home() / '.claude'
+    path = root / ('hooks.json' if agent == 'codex' else 'settings.json')
+    data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    hooks = data.setdefault('hooks', {})
+    groups = hooks.setdefault('Stop', [])
+    # Remove only this installation's handler; keep all unrelated hook settings.
+    command = shlex.join(['env', f'YINYUE_HOME={home()}', sys.executable, str(Path(__file__).resolve()), 'hook'])
+    for group in groups:
+        group['hooks'] = [h for h in group.get('hooks', []) if h.get('command') != command]
+    hooks['Stop'] = [g for g in groups if g.get('hooks')]
+    if not remove:
+        hooks['Stop'].append({'hooks': [{'type': 'command', 'command': command, 'timeout': 300}]})
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + f'.yinyue-{time.time_ns()}.bak'))
+    write_json(path, data)
+    print(f'{"Removed" if remove else "Installed"} Stop hook: {path}')
+    if not remove:
+        print('Review/trust the hook in /hooks and reopen your client. Do not also use rule-based speech.')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('setup'); s.add_argument('--clone', action='store_true')
+    v = sub.add_parser('voice'); v.add_argument('name'); v.add_argument('--audio', required=True, type=Path)
+    v.add_argument('--transcript', required=True, type=Path); v.add_argument('--denoise', action='store_true')
+    s = sub.add_parser('speak'); s.add_argument('--file', required=True, type=Path)
+    s.add_argument('--voice'); s.add_argument('--output', type=Path)
+    sub.add_parser('hook')
+    i = sub.add_parser('integrate'); i.add_argument('agent', choices=['codex', 'claude']); i.add_argument('--remove', action='store_true')
+    args = p.parse_args()
+    if args.cmd == 'hook':
+        run_hook(); return
+    try:
+        if args.cmd == 'setup': setup(args.clone)
+        elif args.cmd == 'voice': add_voice(args.name, args.audio, args.transcript, args.denoise)
+        elif args.cmd == 'speak': speak(args.file.read_text(encoding='utf-8'), args.voice, args.output)
+        elif args.cmd == 'integrate': integrate(args.agent, args.remove)
+    except Exception as exc:
+        p.exit(1, f'yinyue: {exc}\n')
+
+
+if __name__ == '__main__':
+    main()
