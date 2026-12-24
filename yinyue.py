@@ -47,14 +47,16 @@ def check_machine():
 def configure(preset=False, select_yinyue=False):
     config_path = home() / 'config.json'
     config = read_config() if config_path.exists() else {
-        'default': 'Serena' if preset else '银月', 'prefix': '主人，', 'max_chars': 140, 'voices': {}}
+        'enabled': True, 'default': 'Serena' if preset else '银月', 'prefix': '主人，', 'max_chars': 140, 'voices': {}}
     assets = Path(__file__).resolve().with_name('yinyue_assets')
     target = home() / 'bundled' / 'yinyue'
     target.mkdir(parents=True, exist_ok=True)
     for filename in ('reference.wav', 'transcript.txt'):
         shutil.copy2(assets / filename, target / filename)
     voices = config['voices']
-    voices.setdefault('Serena', {'mode': 'preset', 'speaker': 'serena'})
+    config.setdefault('enabled', True)
+    for name in ('Serena', 'Vivian'):
+        voices.setdefault(name, {'mode': 'preset', 'speaker': name.lower()})
     profile = {'mode': 'clone', 'audio': str(target / 'reference.wav'),
                'transcript': str(target / 'transcript.txt')}
     if select_yinyue:
@@ -65,11 +67,20 @@ def configure(preset=False, select_yinyue=False):
     write_json(config_path, config)
 
 
-def setup(preset=False, select_yinyue=False):
+def model_ready(target):
+    return all((target / name).is_file() for name in (
+        'config.json', 'model.safetensors', 'tokenizer_config.json', 'vocab.json',
+        'speech_tokenizer/config.json', 'speech_tokenizer/model.safetensors'))
+
+
+def setup(preset=False, select_yinyue=False, reuse=False):
     check_machine()
     from huggingface_hub import snapshot_download
     target = home() / ('model-preset' if preset else 'model-base')
-    snapshot_download(PRESET if preset else BASE, revision=PRESET_REV if preset else BASE_REV, local_dir=target)
+    if not (reuse and model_ready(target)):
+        snapshot_download(PRESET if preset else BASE, revision=PRESET_REV if preset else BASE_REV, local_dir=target)
+    if not model_ready(target):
+        raise RuntimeError('Model download incomplete. Please retry.')
     configure(preset, select_yinyue)
     print(f'Model ready: {target}; selected voice: {read_config()["default"]}')
 
@@ -123,42 +134,92 @@ def speech_text(text, prefix='', limit=140):
     return text
 
 
-def speak(text, voice=None, output=None):
-    check_machine()
+def allowed(ticket):
     config = read_config()
-    text = speech_text(text, config.get('prefix', ''), int(config.get('max_chars', 140)))
-    if not text:
+    return config.get('enabled', True) is True and config.get('muteID') == ticket
+
+
+def play(path, ticket):
+    if not allowed(ticket):
         return
-    profile = config['voices'][voice or config['default']]
+    with subprocess.Popen(['/usr/bin/afplay', str(path)]) as player:
+        try:
+            deadline = time.monotonic() + 180
+            while player.poll() is None:
+                if not allowed(ticket):
+                    return
+                if time.monotonic() > deadline:
+                    raise subprocess.TimeoutExpired(player.args, 180)
+                time.sleep(0.1)
+            if player.returncode:
+                raise subprocess.CalledProcessError(player.returncode, player.args)
+        finally:
+            if player.poll() is None:
+                player.terminate()
+
+
+def speak(text, voice=None, output=None):
+    # Explicit file exports (including local previews) never play audio here.
+    config = read_config()
+    if output is None and config.get('enabled', True) is not True:
+        return
+    check_machine()
+    ticket = config.get('muteID')
+    with (home() / 'speech.lock').open('a') as lock:
+        while output is not None or allowed(ticket):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(.2)
+        else:
+            return
+        config = read_config()
+        if output is None and (not config.get('enabled', True) or config.get('muteID') != ticket):
+            return
+        text = speech_text(text, config.get('prefix', ''), int(config.get('max_chars', 140)))
+        if text:
+            render(text, config['voices'][voice or config['default']], output, ticket)
+
+
+def render(text, profile, output, ticket):
     model_path = home() / ('model-base' if profile['mode'] == 'clone' else 'model-preset')
-    if not (model_path / 'config.json').is_file():
+    if not model_ready(model_path):
         raise RuntimeError('Download the selected model first: yinyue setup' + ('' if profile['mode'] == 'clone' else ' --preset'))
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
     import numpy as np
     from scipy.io import wavfile
     from mlx_audio.tts.utils import load_model
-    home().mkdir(parents=True, exist_ok=True)
-    with (home() / 'speech.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        model = load_model(str(model_path))
-        kwargs = {'text': text, 'lang_code': 'chinese', 'max_tokens': 1600}
-        if profile['mode'] == 'clone':
-            kwargs.update(ref_audio=profile['audio'], ref_text=Path(profile['transcript']).read_text(encoding='utf-8'))
-        else:
-            kwargs.update(voice=profile['speaker'])
-        chunks = [np.asarray(r.audio) for r in model.generate(**kwargs)]
-        audio = np.concatenate(chunks)
-        if not np.isfinite(audio).all() or np.max(np.abs(audio)) < .001:
-            raise RuntimeError('No valid speech generated.')
-        if output:
-            with Path(output).open('xb') as f:
-                wavfile.write(f, model.sample_rate, audio.astype(np.float32))
-        else:
-            with tempfile.TemporaryDirectory(prefix='yinyue-') as directory:
-                path = Path(directory) / 'speech.wav'
-                wavfile.write(path, model.sample_rate, audio.astype(np.float32))
-                subprocess.run(['/usr/bin/afplay', str(path)], check=True, timeout=180)
+    model = load_model(str(model_path))
+    kwargs = {'text': text, 'lang_code': 'chinese', 'max_tokens': 1600}
+    if profile['mode'] == 'clone':
+        kwargs.update(ref_audio=profile['audio'], ref_text=Path(profile['transcript']).read_text(encoding='utf-8'))
+    else:
+        kwargs.update(voice=profile['speaker'])
+    chunks = [np.asarray(r.audio) for r in model.generate(**kwargs)]
+    audio = np.concatenate(chunks)
+    if not np.isfinite(audio).all() or np.max(np.abs(audio)) < .001:
+        raise RuntimeError('No valid speech generated.')
+    if output:
+        with Path(output).open('xb') as f:
+            wavfile.write(f, model.sample_rate, audio.astype(np.float32))
+    else:
+        with tempfile.TemporaryDirectory(prefix='yinyue-') as directory:
+            path = Path(directory) / 'speech.wav'
+            wavfile.write(path, model.sample_rate, audio.astype(np.float32))
+            play(path, ticket)
+
+
+def preview(name):
+    if not re.fullmatch(r'[\w-]{1,40}', name) or name not in read_config()['voices']:
+        raise ValueError('Unknown voice')
+    directory = home() / 'previews'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        dest = Path(work) / 'sample.wav'
+        speak('你好，这就是我的播报声音。', name, dest)
+        dest.replace(directory / (name + '.wav'))
 
 
 def hook_message(event):
@@ -182,19 +243,41 @@ def run_hook():
     print('{}')
 
 
+def hook_path(agent):
+    if agent == 'codex':
+        return Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'hooks.json'
+    return Path.home() / '.claude' / 'settings.json'
+
+
+def hook_command():
+    return shlex.join(['env', f'YINYUE_HOME={home()}', sys.executable, str(Path(__file__).resolve()), 'hook'])
+
+
 def integrate(agent, remove=False):
-    root = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) if agent == 'codex' else Path.home() / '.claude'
-    path = root / ('hooks.json' if agent == 'codex' else 'settings.json')
+    path = hook_path(agent)
+    if remove and not path.exists():
+        return
     data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     hooks = data.setdefault('hooks', {})
-    groups = hooks.setdefault('Stop', [])
-    # Remove only this installation's handler; keep all unrelated hook settings.
-    command = shlex.join(['env', f'YINYUE_HOME={home()}', sys.executable, str(Path(__file__).resolve()), 'hook'])
+    groups = hooks.get('Stop', [])
+    command = hook_command()
+    # Only touch this installation. Never trim unrelated or empty groups.
+    updated = []
+    found = False
     for group in groups:
-        group['hooks'] = [h for h in group.get('hooks', []) if h.get('command') != command]
-    hooks['Stop'] = [g for g in groups if g.get('hooks')]
+        original = group.get('hooks', [])
+        rest = [h for h in original if h.get('command') != command]
+        if len(rest) == len(original):
+            updated.append(group)
+        else:
+            found = True
+            if rest:
+                updated.append(dict(group, hooks=rest))
     if not remove:
-        hooks['Stop'].append({'hooks': [{'type': 'command', 'command': command, 'timeout': 300}]})
+        updated.append({'hooks': [{'type': 'command', 'command': command, 'timeout': 300}]})
+    if (remove and not found) or updated == groups:
+        return
+    hooks['Stop'] = updated
     if path.exists():
         shutil.copy2(path, path.with_name(path.name + f'.yinyue-{time.time_ns()}.bak'))
     write_json(path, data)
@@ -207,6 +290,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('setup')
+    s.add_argument('--reuse', action='store_true', help='Use already installed model files if present')
     modes = s.add_mutually_exclusive_group()
     modes.add_argument('--clone', action='store_true', help='Legacy alias for default Base download')
     modes.add_argument('--preset', action='store_true', help='Download optional Serena preset model')
@@ -215,13 +299,17 @@ def main():
     v.add_argument('--transcript', required=True, type=Path); v.add_argument('--denoise', action='store_true')
     s = sub.add_parser('speak'); s.add_argument('--file', required=True, type=Path)
     s.add_argument('--voice'); s.add_argument('--output', type=Path)
+    sub.add_parser('preview').add_argument('name')
     sub.add_parser('hook')
+    sub.add_parser('hook-command')
     i = sub.add_parser('integrate'); i.add_argument('agent', choices=['codex', 'claude']); i.add_argument('--remove', action='store_true')
     args = p.parse_args()
     if args.cmd == 'hook':
         run_hook(); return
     try:
-        if args.cmd == 'setup': setup(args.preset, args.yinyue)
+        if args.cmd == 'setup': setup(args.preset, args.yinyue, args.reuse)
+        elif args.cmd == 'preview': preview(args.name)
+        elif args.cmd == 'hook-command': print(hook_command())
         elif args.cmd == 'voice': add_voice(args.name, args.audio, args.transcript, args.denoise)
         elif args.cmd == 'speak': speak(args.file.read_text(encoding='utf-8'), args.voice, args.output)
         elif args.cmd == 'integrate': integrate(args.agent, args.remove)

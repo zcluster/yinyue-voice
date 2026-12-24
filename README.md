@@ -4,9 +4,28 @@
 
 Qwen3-TTS + MLX，面向 Apple Silicon Mac。支持预设音色、参考录音克隆、可选降噪、自定义开场称呼。首次下载模型后，语音合成完全离线，无需语音 API Key。
 
-> **0.2 起内置银月降噪参考音频和准确逐字稿**，全新安装默认使用银月，以“主人，”开场。无需自行录音或重新降噪。ZC 本人音色、原始 M4A 和其他私人录音不发布；3.1GB Base 模型由安装命令单独下载。
+## [下载银月播报 0.3.0 · macOS Apple Silicon](https://github.com/zcluster/yinyue-voice/releases/download/v0.3.0/Yinyue-Voice-0.3.0-macOS-arm64.zip)
 
-## 快速开始：直接使用银月
+适用于 **M 系列 Mac，macOS 14 或更高版本**。建议 16 GB 以上统一内存，为基础安装预留至少 6 GB 磁盘空间。无需先安装 Python、Homebrew、Git 或 Xcode。
+
+1. 下载并解压 ZIP，把 **银月播报.app** 拖进“应用程序”，双击打开。可在 [版本页](https://github.com/zcluster/yinyue-voice/releases/tag/v0.3.0) 获取 SHA-256 校验值。
+2. 点击菜单栏的月亮，选择 **安装并设置**。首次联网获取 uv、Python 3.13、依赖及约 3.1 GB 的 Qwen3-TTS Base 8bit 模型。已有的完整模型可复用。应用已附带银月降噪参考录音和逐字稿。
+3. 在 **客户端接入** 中点击 Codex 或 Claude Code 旁的 **接入**。应用仅为你选择的客户端配置 Stop hook，并备份已有设置。打开客户端的 `/hooks` 检查并按要求信任该命令，重新打开会话。若已有其他位置的银月 hook 或播报规则，请先移除旧接入以免重复。
+4. 点击音色右侧的播放键试听。首次试听会用本机模型合成并缓存几秒钟的样本。点名称切换音色，右键菜单栏图标可快速静音或恢复。
+
+> 本版本采用本机临时签名（ad hoc），尚无 Apple Developer ID 签名和公证。若 macOS 无法验证开发者，请先核对下载来源与校验值，并参阅 [Apple 关于安全打开 App 的说明](https://support.apple.com/zh-cn/102445)。不要关闭系统安全保护。
+
+<img src="docs/connect.png" alt="首次接入 Codex 或 Claude Code" width="344"> <img src="docs/panel.png" alt="菜单栏切换银月和可选音色" width="344">
+
+**使用提示**
+
+- 默认用银月，以“主人，”开场。需要 Serena 和 Vivian 时，点击 **添加 Serena 和 Vivian**，两者共用额外约 3.1 GB 的可选模型。个人录音请通过下方命令行导入，重新打开面板即可看到新音色。
+- App 与 0.3 版命令行共用 `~/.local/share/yinyue-voice/config.json`。关闭播报会停止当前播放并取消排队的任务。正在合成的任务可能继续计算至结束，但不会播放。主动试听和导出文件仍可用。**退出面板会保留当前播报设置。**
+- 登录启动可选。安装失败时查看面板中的“日志”并重试。安装过程需要能访问 GitHub、PyPI 和 Hugging Face。合成时模型只从本地加载。
+- 从 CLI 切换到 App 时，先使用旧版本的 `integrate … --remove` 移除原来安装的 hook。应用将独立的 Python 环境放在数据目录的 `app/`，可保留已下载模型、音色与设置。自定义路径的用户请确保应用与 CLI 的 `YINYUE_HOME`、`CODEX_HOME` 一致。Finder 启动的 App 通常使用默认路径。
+- 卸载时先在 **客户端接入** 中移除相应 hook，取消登录启动，退出并移走 App。数据目录保留模型和个人音色，需要时自行备份后清理。移走 App 本身不会停用 hook。
+
+## 命令行安装（可选）
 
 要求：Apple M 系列芯片、macOS、Python 3.12/3.13、[uv](https://docs.astral.sh/uv/)。建议 16GB 以上统一内存，至少预留 6GB 空间；这是部署建议，不是模型官方最低配置。
 
@@ -21,7 +40,7 @@ uv run yinyue speak --file /tmp/yinyue-demo.txt
 
 `setup` 使用代码中固定的模型版本，下载约 3.1GB 的 Base 1.7B 8bit 模型，并配置安装包自带的银月音色。参考 WAV 约 0.82MB，不需要额外安装 FFmpeg。仅下载模型时联网；不会上传待播报文字。需要移到无网机器时，应先在目标兼容环境完成依赖、模型下载和一次试听。
 
-## 接入 Codex 或 Claude Code
+## 通过命令行接入 Codex 或 Claude Code
 
 ```bash
 # 选择一个，也可以给两个客户端分别安装
@@ -93,12 +112,14 @@ uv run yinyue setup --yinyue
 
 ```json
 {
+  "enabled": true,
   "default": "银月",
   "prefix": "主人，",
   "max_chars": 140,
   "voices": {
     "银月": {"mode": "clone", "audio": "/数据目录/bundled/yinyue/reference.wav", "transcript": "/数据目录/bundled/yinyue/transcript.txt"},
-    "Serena": {"mode": "preset", "speaker": "serena"}
+    "Serena": {"mode": "preset", "speaker": "serena"},
+    "Vivian": {"mode": "preset", "speaker": "vivian"}
   }
 }
 ```
@@ -123,15 +144,26 @@ uv run python -m unittest discover -s tests -v
 - **没有声音：** 先直接运行 `speak`，再检查系统音量、客户端 `/hooks` 信任状态、hook stderr、安装记录的路径及数据目录。
 - **重复播报：** 检查是否同时存在手动规则和 Stop hook，或多个安装位置；从对应旧安装目录运行 `integrate ... --remove`。
 - **模型下载停滞：** 可运行 `HF_HUB_DISABLE_XET=1 uv run yinyue setup`（克隆版再加 `--clone`）。不需要把 Hugging Face Token 写进脚本。
-- **缺模型：** 银月及其他导入音色运行 `setup`，Serena 运行 `setup --preset`。推理强制离线，不会偷偷补下载。
+- **缺模型：** 银月及其他导入音色运行 `setup`，Serena 和 Vivian 运行 `setup --preset`。推理强制离线，不会偷偷补下载。
 - **合成慢/内存紧张：** 缩短 `max_chars`、关闭其他大型模型。安装器的 hook 超时为 300 秒，队列过长可能被客户端终止。
 - **旧客户端没有 `last_assistant_message`：** hook 会静默跳过，升级客户端或使用规则模式；不回退读取其他聊天记录。
 
 测试覆盖与实测结果见 [VALIDATION.md](VALIDATION.md)。Claude Code 接入格式与合成分别验证；不把模拟事件测试声称为完整客户端会话测试。
 
+## 从源码构建 Mac 应用
+
+在 Apple Silicon Mac 上使用 Swift 6 与 macOS 15 或更新 SDK，在仓库根目录执行以下命令。运行时最低系统为 macOS 14。
+
+```bash
+./macos/check.sh
+./macos/build.sh
+```
+
+面板测试使用临时配置。构建脚本只复制列明的项目资源，输出 ZIP 到 `dist/`，不读取本机音色目录。前端源码在 [macos/Sources](macos/Sources)，首次安装逻辑见 [bootstrap.sh](macos/bootstrap.sh)。
+
 ## 上游与许可
 
-代码采用 [MIT](LICENSE)。银月参考音频和逐字稿现已随仓库公开；不包含 ZC 录音。模型与依赖保留各自许可，项目不重新授权它们：
+代码采用 [MIT](LICENSE)。随附的唯一人声素材为银月降噪参考音频及其逐字稿。模型与依赖保留各自许可。
 
 - [Qwen3-TTS 官方](https://github.com/QwenLM/Qwen3-TTS) · [MLX-Audio](https://github.com/Blaizzy/mlx-audio)
 - [CustomVoice 8bit 模型](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit) · [Base 8bit 模型](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit)

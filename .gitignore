@@ -18,3 +18,22 @@ config.json
 
 # Intentionally published, approved denoised Yinyue reference only.
 !yinyue_assets/reference.wav
+
+# Private runtime, previews and generated macOS builds
+.build/
+*.app/
+*.zip
+*.dmg
+*.pkg
+*.aiff
+*.aif
+*.aac
+*.ogg
+*.caf
+*.pt
+*.npy
+*.npz
+previews/
+voices.json
+*.bak
+*.lock.tmp
