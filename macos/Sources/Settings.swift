@@ -54,12 +54,21 @@ struct VoiceSettings {
         return folder.appendingPathComponent("previews").appendingPathComponent(name + ".wav")
     }
 
-    func saving(enabled: Bool? = nil, voice: String? = nil) throws -> VoiceSettings {
+    func overrideVoice(_ client: Client) -> String? {
+        guard let name = (json["client_voices"] as? [String: Any])?[client.rawValue] as? String,
+              profiles[name] != nil else { return nil }
+        return name
+    }
+
+    func saving(enabled: Bool? = nil, voice: String? = nil, client: Client? = nil) throws -> VoiceSettings {
         var fresh = try VoiceSettings(folder: folder)
-        if let name = voice {
-            guard fresh.canUse(name) else { throw Issue.unavailable }
-            fresh.json["default"] = name
-        }
+        if let name = voice, !fresh.canUse(name) { throw Issue.unavailable }
+        if let client {
+            var choices = fresh.json["client_voices"] as? [String: Any] ?? [:]
+            if let voice { choices[client.rawValue] = voice }
+            else { choices.removeValue(forKey: client.rawValue) }
+            fresh.json["client_voices"] = choices.isEmpty ? nil : choices
+        } else if let voice { fresh.json["default"] = voice }
         if let enabled {
             if enabled && !fresh.canUse(fresh.selected) { throw Issue.unavailable }
             if !enabled { fresh.json["muteID"] = UUID().uuidString }
@@ -81,16 +90,17 @@ enum Client: String, CaseIterable {
         let root = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
         return root.appendingPathComponent("hooks.json")
     }
-    enum Connection { case connected, otherInstall, missing, malformed }
-    static func check(_ file: URL, command: String) -> Connection {
+    enum Connection { case connected, legacy, otherInstall, missing, malformed }
+    func check(_ file: URL, command: String) -> Connection {
         guard FileManager.default.fileExists(atPath: file.path) else { return .missing }
         guard let data = try? Data(contentsOf: file),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .malformed }
         guard let hooks = object["hooks"] as? [String: Any],
               let groups = hooks["Stop"] as? [[String: Any]] else { return .missing }
         let commands = groups.flatMap { $0["hooks"] as? [[String: Any]] ?? [] }.compactMap { $0["command"] as? String }
-        if commands.contains(command) { return .connected }
-        if commands.contains(where: { $0.contains("YINYUE_HOME=") && $0.contains("yinyue.py") && $0.hasSuffix(" hook") }) {
+        if commands.contains(command + " --client " + rawValue) { return .connected }
+        if commands.contains(command) { return .legacy }
+        if commands.contains(where: { $0.contains("YINYUE_HOME=") && $0.contains("yinyue.py") && ($0.hasSuffix(" hook") || $0.contains(" hook --client ")) }) {
             return .otherInstall
         }
         return .missing

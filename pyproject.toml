@@ -1,6 +1,6 @@
 [project]
 name = "yinyue-voice"
-version = "0.3.0"
+version = "0.4.0"
 description = "Offline Qwen3-TTS completion announcements for Codex and Claude Code on Apple Silicon"
 requires-python = ">=3.12,<3.14"
 license = "MIT"

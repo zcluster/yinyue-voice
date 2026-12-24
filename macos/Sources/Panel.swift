@@ -85,8 +85,8 @@ struct VoiceRow: View {
             .buttonStyle(.plain)
             .onHover { over = $0 }
             .disabled(!available)
-            .help("设为播报音色")
-            .accessibilityLabel(name + (selected ? "，当前音色" : "，设为播报音色"))
+            .help("设为全局默认音色")
+            .accessibilityLabel(name + (selected ? "，当前音色" : "，设为全局默认音色"))
             if available && state.config?.sample(name) != nil {
                 Button {
                     state.preview(name)
@@ -174,7 +174,7 @@ struct VoicePanel: View {
                 }.padding(.horizontal, 21).padding(.top, 18)
             } else if let config = state.config {
                 HStack {
-                    Text("播报音色").font(.system(size: 13, weight: .semibold))
+                    Text("全局默认音色").font(.system(size: 13, weight: .semibold))
                     Spacer()
                     HStack(spacing: 4) {
                         Image(systemName: "headphones")
@@ -246,9 +246,9 @@ struct ClientSection: View {
         VStack(alignment: .leading, spacing: 10) {
             Button { state.showClients.toggle() } label: {
                 HStack {
-                    Text("客户端接入").font(.system(size: 13, weight: .semibold))
+                    Text("客户端音色与接入").font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    let count = state.connections.values.filter { $0 == .connected }.count
+                    let count = state.connections.values.filter { $0 == .connected || $0 == .legacy }.count
                     Text(count == 0 ? "选择客户端" : "已配置 \(count) 个")
                         .foregroundStyle(.secondary).font(.system(size: 12))
                     Image(systemName: state.showClients ? "chevron.up" : "chevron.down")
@@ -257,25 +257,72 @@ struct ClientSection: View {
             }.buttonStyle(.plain)
             if state.showClients {
                 ForEach(Client.allCases, id: \.self) { client in
-                    HStack {
-                        Text(client.name)
-                        Spacer()
-                        switch state.connections[client] ?? .missing {
-                        case .connected:
-                            Label("已配置", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
-                            Button("移除") { state.integrate(client) }
-                        case .missing:
-                            Button("接入") { state.integrate(client) }
-                        case .otherInstall:
-                            Text("请先移除旧版接入").font(.caption)
-                        case .malformed:
-                            Text("配置文件无法读取").font(.caption)
-                        }
-                    }.controlSize(.small).disabled(state.busy != nil)
+                    ClientRow(state: state, client: client)
                 }
-                Text("接入会备份并更新客户端的 Stop hook。请在客户端用 /hooks 查看并信任，再重开会话。")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if state.connections.values.contains(.legacy) {
+                    Text("旧版共用同一条命令。请更新接入，并在客户端用 /hooks 核对后重新打开会话。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if state.connections.values.contains(.missing) || state.connections.values.contains(.connected) {
+                    Text("接入会备份配置。首次接入后，请在客户端用 /hooks 核对并重新打开会话。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }.padding(.horizontal, 21).padding(.top, 11)
+    }
+}
+
+struct ClientRow: View {
+    @ObservedObject var state: PanelState
+    let client: Client
+    var connection: Client.Connection { state.connections[client] ?? .missing }
+
+    @ViewBuilder var action: some View {
+        switch connection {
+        case .connected:
+            Button("移除") { state.integrate(client) }.help("移除客户端接入，保留音色设置")
+        case .legacy:
+            Button("更新") { state.integrate(client) }
+        case .missing:
+            Button("接入") { state.integrate(client) }
+        case .otherInstall:
+            Text("旧版接入").font(.caption).help("请先从原安装位置移除旧接入")
+        case .malformed:
+            Text("读取失败").font(.caption).help("无法读取配置文件")
+        }
+    }
+
+    var body: some View {
+        if let config = state.config {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(client.name).font(.system(size: 12.5, weight: .medium))
+                    Text(status).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }.frame(width: 84, alignment: .leading)
+                let selection = Binding<String>(
+                    get: { config.overrideVoice(client) ?? "" },
+                    set: { state.save(voice: $0.isEmpty ? nil : $0, client: client) })
+                Picker(client.name + " 播报音色", selection: selection) {
+                    Text("跟随默认 · " + config.selected).tag("")
+                    Divider()
+                    ForEach(config.names, id: \.self) { voice in
+                        Text(voice).tag(voice).disabled(!config.canUse(voice))
+                    }
+                }
+                .labelsHidden().pickerStyle(.menu).controlSize(.regular)
+                .frame(maxWidth: .infinity).layoutPriority(1)
+                .help("单独选择 " + client.name + " 的音色，或跟随全局默认音色")
+                .accessibilityLabel(client.name + " 播报音色")
+                action.frame(width: 60, alignment: .trailing).controlSize(.small)
+            }.disabled(state.busy != nil)
+        }
+    }
+
+    var status: String {
+        switch connection {
+        case .connected: return "已接入"
+        case .legacy: return "待更新"
+        case .missing: return "未接入"
+        default: return "检查配置"
+        }
     }
 }

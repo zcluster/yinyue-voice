@@ -158,7 +158,15 @@ def play(path, ticket):
                 player.terminate()
 
 
-def speak(text, voice=None, output=None):
+def selected_voice(config, client=None):
+    choices = config.get('client_voices')
+    choice = choices.get(client) if isinstance(choices, dict) and client else None
+    if isinstance(choice, str) and choice in config['voices']:
+        return choice
+    return config['default']
+
+
+def speak(text, voice=None, output=None, client=None):
     # Explicit file exports (including local previews) never play audio here.
     config = read_config()
     if output is None and config.get('enabled', True) is not True:
@@ -179,7 +187,7 @@ def speak(text, voice=None, output=None):
             return
         text = speech_text(text, config.get('prefix', ''), int(config.get('max_chars', 140)))
         if text:
-            render(text, config['voices'][voice or config['default']], output, ticket)
+            render(text, config['voices'][voice or selected_voice(config, client)], output, ticket)
 
 
 def render(text, profile, output, ticket):
@@ -230,14 +238,14 @@ def hook_message(event):
     return speech_text(event.get('last_assistant_message') or '')
 
 
-def run_hook():
+def run_hook(client=None):
     # Hooks are advisory: never block or continue the agent on audio failure.
     try:
         event = json.loads(sys.stdin.read(1048576))
         text = hook_message(event)
         if text:
             with contextlib.redirect_stdout(sys.stderr):
-                speak(text)
+                speak(text, client=client or legacy_client(hook_command()))
     except Exception as exc:
         print(f'yinyue: {exc}', file=sys.stderr)
     print('{}')
@@ -249,24 +257,48 @@ def hook_path(agent):
     return Path.home() / '.claude' / 'settings.json'
 
 
-def hook_command():
-    return shlex.join(['env', f'YINYUE_HOME={home()}', sys.executable, str(Path(__file__).resolve()), 'hook'])
+def hook_command(client=None):
+    base = shlex.join(['env', f'YINYUE_HOME={home()}', sys.executable, str(Path(__file__).resolve()), 'hook'])
+    return tagged_command(base, client)
 
 
-def integrate(agent, remove=False):
+def tagged_command(base, client):
+    if client is None:
+        return base
+    if client not in ('codex', 'claude'):
+        raise ValueError('Unknown client')
+    return base + ' --client ' + client
+
+
+def legacy_client(command):
+    """A pre-0.4 hook is identifiable if installed in exactly one client."""
+    matches = []
+    for client in ('codex', 'claude'):
+        try:
+            settings = json.loads(hook_path(client).read_text(encoding='utf-8'))
+            groups = settings.get('hooks', {}).get('Stop', [])
+            if any(item.get('command') == command for group in groups for item in group.get('hooks', [])):
+                matches.append(client)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return matches[0] if len(matches) == 1 else None
+
+
+def integrate(agent, remove=False, *, base=None):
     path = hook_path(agent)
     if remove and not path.exists():
         return
     data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     hooks = data.setdefault('hooks', {})
     groups = hooks.get('Stop', [])
-    command = hook_command()
+    base = base or hook_command()
+    command = tagged_command(base, agent)
     # Only touch this installation. Never trim unrelated or empty groups.
     updated = []
     found = False
     for group in groups:
         original = group.get('hooks', [])
-        rest = [h for h in original if h.get('command') != command]
+        rest = [h for h in original if h.get('command') not in (base, command)]
         if len(rest) == len(original):
             updated.append(group)
         else:
@@ -299,19 +331,20 @@ def main():
     v.add_argument('--transcript', required=True, type=Path); v.add_argument('--denoise', action='store_true')
     s = sub.add_parser('speak'); s.add_argument('--file', required=True, type=Path)
     s.add_argument('--voice'); s.add_argument('--output', type=Path)
+    s.add_argument('--client', choices=['codex', 'claude'])
     sub.add_parser('preview').add_argument('name')
-    sub.add_parser('hook')
-    sub.add_parser('hook-command')
+    for name in ('hook', 'hook-command'):
+        sub.add_parser(name).add_argument('--client', choices=['codex', 'claude'])
     i = sub.add_parser('integrate'); i.add_argument('agent', choices=['codex', 'claude']); i.add_argument('--remove', action='store_true')
     args = p.parse_args()
     if args.cmd == 'hook':
-        run_hook(); return
+        run_hook(args.client); return
     try:
         if args.cmd == 'setup': setup(args.preset, args.yinyue, args.reuse)
         elif args.cmd == 'preview': preview(args.name)
-        elif args.cmd == 'hook-command': print(hook_command())
+        elif args.cmd == 'hook-command': print(hook_command(args.client))
         elif args.cmd == 'voice': add_voice(args.name, args.audio, args.transcript, args.denoise)
-        elif args.cmd == 'speak': speak(args.file.read_text(encoding='utf-8'), args.voice, args.output)
+        elif args.cmd == 'speak': speak(args.file.read_text(encoding='utf-8'), args.voice, args.output, args.client)
         elif args.cmd == 'integrate': integrate(args.agent, args.remove)
     except Exception as exc:
         p.exit(1, f'yinyue: {exc}\n')

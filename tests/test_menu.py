@@ -86,8 +86,63 @@ class MenuTest(unittest.TestCase):
         original = {'hooks': {'Stop': [{'matcher':'empty', 'hooks':[]}]}}
         y.write_json(path, original)
         y.integrate('codex')
-        self.assertEqual(json.loads(path.read_text())['hooks']['Stop'][1]['hooks'][0]['command'], y.hook_command())
+        self.assertEqual(json.loads(path.read_text())['hooks']['Stop'][1]['hooks'][0]['command'], y.hook_command('codex'))
         y.integrate('codex')
         self.assertEqual(len(list(self.root.glob('*.bak'))), 1)
         y.integrate('codex', True)
         self.assertEqual(json.loads(path.read_text()), original)
+
+    def test_client_choice_follow_default_and_manual_priority(self):
+        self.update(client_voices={'codex':'Serena','claude':'Vivian'})
+        for client, expected in [('codex','Serena'),('claude','Vivian'),(None,'银月')]:
+            y.speak('完成。',client=client)
+            self.assertEqual(self.render.call_args.args[1],y.read_config()['voices'][expected])
+        y.speak('完成。',voice='银月',client='claude')
+        self.assertEqual(self.render.call_args.args[1],y.read_config()['voices']['银月'])
+        self.update(default='Vivian',client_voices={'codex':'missing'})
+        for client in ('codex','claude'):
+            self.assertEqual(y.selected_voice(y.read_config(),client),'Vivian')
+
+    def test_client_config_preserved_when_adding_presets(self):
+        self.update(enabled=False, client_voices={'claude':'Serena'})
+        y.configure(preset=True)
+        self.assertEqual(y.read_config()['client_voices'],{'claude':'Serena'})
+        y.speak('完成。',client='claude')
+        self.render.assert_not_called()
+
+    def test_install_legacy_upgrade_and_remove(self):
+        event = json.dumps({'hook_event_name':'Stop','last_assistant_message':'完成。'})
+        self.update(client_voices={'codex':'Serena','claude':'Vivian'})
+        with patch.dict(os.environ, {'HOME':str(self.root)}):
+            legacy = y.hook_command()
+            for agent in ('codex','claude'):
+                y.write_json(y.hook_path(agent),{'hooks':{'Stop':[{'hooks':[{'type':'command','command':legacy}]}]}})
+            self.assertIsNone(y.legacy_client(legacy))
+            y.integrate('codex')
+            self.assertEqual(y.legacy_client(legacy),'claude')
+            with patch('sys.stdin',io.StringIO(event)),patch('sys.stdout',new_callable=io.StringIO):
+                y.run_hook()
+            self.assertEqual(self.render.call_args.args[1]['speaker'],'vivian')
+            for client, expected in [('codex','serena'),('claude','vivian')]:
+                y.integrate(client)
+                y.integrate(client)
+                groups=json.loads(y.hook_path(client).read_text())['hooks']['Stop']
+                self.assertEqual(len(groups),1)
+                self.assertEqual(groups[0]['hooks'][0]['command'],legacy+' --client '+client)
+                with patch('sys.stdin',io.StringIO(event)),patch('sys.stdout',new_callable=io.StringIO) as out:
+                    y.run_hook(client)
+                self.assertEqual(json.loads(out.getvalue()),{})
+                self.assertEqual(self.render.call_args.args[1]['speaker'],expected)
+                y.integrate(client,True)
+                self.assertEqual(json.loads(y.hook_path(client).read_text())['hooks']['Stop'],[])
+
+    def test_client_change_while_waiting(self):
+        self.update(client_voices={'codex':'Serena','claude':'Vivian'})
+        with (self.root/'speech.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            def change(_):
+                self.update(client_voices={'codex':'Vivian','claude':'Serena'})
+                fcntl.flock(lock,fcntl.LOCK_UN)
+            with patch.object(y.time,'sleep',side_effect=change):
+                y.speak('完成。',client='codex')
+            self.assertEqual(self.render.call_args.args[1]['speaker'],'vivian')

@@ -4,26 +4,35 @@
 
 Qwen3-TTS + MLX，面向 Apple Silicon Mac。支持预设音色、参考录音克隆、可选降噪、自定义开场称呼。首次下载模型后，语音合成完全离线，无需语音 API Key。
 
-## [下载银月播报 0.3.0 · macOS Apple Silicon](https://github.com/zcluster/yinyue-voice/releases/download/v0.3.0/Yinyue-Voice-0.3.0-macOS-arm64.zip)
+## [下载银月播报 0.4.0 · macOS Apple Silicon](https://github.com/zcluster/yinyue-voice/releases/download/v0.4.0/Yinyue-Voice-0.4.0-macOS-arm64.zip)
 
 适用于 **M 系列 Mac，macOS 14 或更高版本**。建议 16 GB 以上统一内存，为基础安装预留至少 6 GB 磁盘空间。无需先安装 Python、Homebrew、Git 或 Xcode。
 
-1. 下载并解压 ZIP，把 **银月播报.app** 拖进“应用程序”，双击打开。可在 [版本页](https://github.com/zcluster/yinyue-voice/releases/tag/v0.3.0) 获取 SHA-256 校验值。
+1. 下载并解压 ZIP，把 **银月播报.app** 拖进“应用程序”，双击打开。可在 [版本页](https://github.com/zcluster/yinyue-voice/releases/tag/v0.4.0) 获取 SHA-256 校验值。
 2. 点击菜单栏的月亮，选择 **安装并设置**。首次联网获取 uv、Python 3.13、依赖及约 3.1 GB 的 Qwen3-TTS Base 8bit 模型。已有的完整模型可复用。应用已附带银月降噪参考录音和逐字稿。
-3. 在 **客户端接入** 中点击 Codex 或 Claude Code 旁的 **接入**。应用仅为你选择的客户端配置 Stop hook，并备份已有设置。打开客户端的 `/hooks` 检查并按要求信任该命令，重新打开会话。若已有其他位置的银月 hook 或播报规则，请先移除旧接入以免重复。
-4. 点击音色右侧的播放键试听。首次试听会用本机模型合成并缓存几秒钟的样本。点名称切换音色，右键菜单栏图标可快速静音或恢复。
+3. 在 **客户端音色与接入** 中点击 Codex 或 Claude Code 旁的 **接入**。应用仅为你选择的客户端配置 Stop hook，并备份已有设置。打开客户端的 `/hooks` 检查并按要求信任该命令，重新打开会话。若已有其他位置的银月 hook 或播报规则，请先移除旧接入以免重复。
+4. 点击音色右侧的播放键试听。首次试听会用本机模型合成并缓存几秒钟的样本。点名称切换全局默认音色，右键菜单栏图标可快速静音或恢复。
 
 > 本版本采用本机临时签名（ad hoc），尚无 Apple Developer ID 签名和公证。若 macOS 无法验证开发者，请先核对下载来源与校验值，并参阅 [Apple 关于安全打开 App 的说明](https://support.apple.com/zh-cn/102445)。不要关闭系统安全保护。
 
-<img src="docs/connect.png" alt="首次接入 Codex 或 Claude Code" width="344"> <img src="docs/panel.png" alt="菜单栏切换银月和可选音色" width="344">
+<img src="docs/connect.png" alt="首次接入 Codex 或 Claude Code" width="344"> <img src="docs/panel.png" alt="给 Codex 和 Claude Code 分别选择银月和 Serena" width="344">
+
+## 给两个客户端选不同的声音
+
+点击菜单栏月亮，展开 **客户端音色与接入**，分别使用 Codex 和 Claude Code 旁边的下拉菜单。比如让 Codex 使用银月，Claude Code 使用 Serena。需要预设时，先点击“添加 Serena 和 Vivian”，也可选择你在本机导入的音色。
+
+- **跟随默认** 会随着顶部的全局默认音色一起切换。明确选择某个名字后，该客户端会固定使用它，即使它和当前默认同名。选回“跟随默认”即可取消固定。
+- 各自的选择立即保存，下次开始合成时生效。可以在接入前先选音色。总开关控制两个客户端，静音时也能调整偏好和主动试听。
+- **从 0.3 升级** 时退出旧应用，替换 App 后打开并点击“安装并设置”，完整模型会复用。没有单独指定时延续原来的默认音色。若两个旧版 hook 共享一条命令，在标为“待更新”的行点击“更新”，再到相应客户端用 `/hooks` 核对并重开会话。只有一条旧版 hook 时可自动识别。
+- 通过命令行安装 hook 的用户可重新运行 `uv run yinyue integrate codex` 和 `uv run yinyue integrate claude` 更新已接入的客户端，程序只替换当前安装的命令。使用规则模式时，请在对应命令中加上 `--client codex` 或 `--client claude`。
 
 **使用提示**
 
 - 默认用银月，以“主人，”开场。需要 Serena 和 Vivian 时，点击 **添加 Serena 和 Vivian**，两者共用额外约 3.1 GB 的可选模型。个人录音请通过下方命令行导入，重新打开面板即可看到新音色。
-- App 与 0.3 版命令行共用 `~/.local/share/yinyue-voice/config.json`。关闭播报会停止当前播放并取消排队的任务。正在合成的任务可能继续计算至结束，但不会播放。主动试听和导出文件仍可用。**退出面板会保留当前播报设置。**
+- App 与 0.4 版命令行共用 `~/.local/share/yinyue-voice/config.json`。关闭播报会停止当前播放并取消排队的任务。正在合成的任务可能继续计算至结束，但不会播放。主动试听和导出文件仍可用。**退出面板会保留当前播报设置。**
 - 登录启动可选。安装失败时查看面板中的“日志”并重试。安装过程需要能访问 GitHub、PyPI 和 Hugging Face。合成时模型只从本地加载。
 - 从 CLI 切换到 App 时，先使用旧版本的 `integrate … --remove` 移除原来安装的 hook。应用将独立的 Python 环境放在数据目录的 `app/`，可保留已下载模型、音色与设置。自定义路径的用户请确保应用与 CLI 的 `YINYUE_HOME`、`CODEX_HOME` 一致。Finder 启动的 App 通常使用默认路径。
-- 卸载时先在 **客户端接入** 中移除相应 hook，取消登录启动，退出并移走 App。数据目录保留模型和个人音色，需要时自行备份后清理。移走 App 本身不会停用 hook。
+- 卸载时先在 **客户端音色与接入** 中移除相应 hook，取消登录启动，退出并移走 App。数据目录保留模型和个人音色，需要时自行备份后清理。移走 App 本身不会停用 hook。
 
 ## 命令行安装（可选）
 
@@ -108,12 +117,13 @@ uv run yinyue setup --yinyue
 
 默认数据在 `~/.local/share/yinyue-voice/`；可通过 `YINYUE_HOME` 改路径。安装 hook 时会保存当前数据路径。**你自行导入的录音和配置不应提交到 Git；本仓库只明确发布内置银月素材。**
 
-下载一次模型后生成的 `config.json` 示例：
+下面的 `config.json` 示例将 Codex 固定为银月，Claude Code 固定为 Serena（需已安装预设模型）。删除 `client_voices` 中的任意一项，即可让该客户端跟随全局默认。
 
 ```json
 {
   "enabled": true,
   "default": "银月",
+  "client_voices": {"codex": "银月", "claude": "Serena"},
   "prefix": "主人，",
   "max_chars": 140,
   "voices": {
@@ -127,7 +137,10 @@ uv run yinyue setup --yinyue
 将 `prefix` 改成空字符串可关闭称呼，或换成喜欢的开场词。已有称呼不会重复添加。修改 `default` 选择已导入音色；程序下次调用即读取新配置。
 
 ```bash
-# 指定某份音色，只对本次生效
+# 使用对应客户端的音色
+uv run yinyue speak --file /tmp/yinyue-demo.txt --client codex
+uv run yinyue speak --file /tmp/yinyue-demo.txt --client claude
+# --voice 优先于 --client，只对本次生效
 uv run yinyue speak --file /tmp/yinyue-demo.txt --voice Serena
 # 只生成 WAV，不播放；不会覆盖已有文件
 uv run yinyue speak --file /tmp/yinyue-demo.txt --output /tmp/new-preview.wav

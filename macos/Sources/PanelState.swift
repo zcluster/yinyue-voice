@@ -12,7 +12,7 @@ final class PanelState: ObservableObject {
     @Published private(set) var busy: String?
     @Published private(set) var ready = false
     @Published private(set) var connections: [Client: Client.Connection] = [:]
-    @Published var showClients = false
+    @Published var showClients = true
     var didChange: (() -> Void)?
     private var player: AVAudioPlayer?
     private var endPreview: Task<Void, Never>?
@@ -27,7 +27,8 @@ final class PanelState: ObservableObject {
     var enabled: Bool { config?.enabled ?? false }
     var status: String {
         guard ready, let config else { return "首次设置" }
-        return config.enabled ? "播报已开启 · " + config.selected : "任务播报已关闭"
+        guard config.enabled else { return "任务播报已关闭" }
+        return "播报已开启 · 默认 " + config.selected
     }
     func reload() {
         login = SMAppService.mainApp.status
@@ -37,7 +38,7 @@ final class PanelState: ObservableObject {
         if config == nil && fm.fileExists(atPath: folder.appendingPathComponent("config.json").path) {
             warning = VoiceSettings.Issue.malformed.errorDescription
         }
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.0"
         let installed = try? String(contentsOf: runtime.appendingPathComponent("version.txt"), encoding: .utf8)
         let command = try? String(contentsOf: runtime.appendingPathComponent("command.txt"), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,17 +47,20 @@ final class PanelState: ObservableObject {
             && config?.modelReady("base") == true && command?.isEmpty == false
         if ready, let command {
             for client in Client.allCases {
-                connections[client] = Client.check(client.file, command: command)
+                connections[client] = client.check(client.file, command: command)
             }
         }
+        // A single legacy command can be matched without changing the client config.
+        let legacy = connections.filter { $0.value == .legacy }
+        if legacy.count == 1, let client = legacy.keys.first { connections[client] = .connected }
         didChange?()
     }
 
-    func save(enabled: Bool? = nil, voice: String? = nil) {
+    func save(enabled: Bool? = nil, voice: String? = nil, client: Client? = nil) {
         stopPreview()
         do {
             guard let config else { throw VoiceSettings.Issue.malformed }
-            self.config = try config.saving(enabled: enabled, voice: voice)
+            self.config = try config.saving(enabled: enabled, voice: voice, client: client)
             warning = nil
             didChange?()
         } catch {
